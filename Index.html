@@ -1,1 +1,119 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Reconnaissance faciale</title>
+<style>
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);--bg:#f6f6f4;--fg:#1c1c1a;--card:#fff;--muted:#6b6b66;--acc:#2f7d4f;--bd:#dcdcd6}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#161615;--fg:#f1f1ee;--card:#222220;--muted:#a0a09a;--acc:#4fb97c;--bd:#3a3a37}}
+:root[data-theme="dark"]{--bg:#161615;--fg:#f1f1ee;--card:#222220;--muted:#a0a09a;--acc:#4fb97c;--bd:#3a3a37}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font-family:-apple-system,system-ui,Segoe UI,Roboto,sans-serif;padding:16px;max-width:640px;margin-inline:auto}
+h1{font-size:1.3rem;margin:0 0 4px}
+p{color:var(--muted);margin:0 0 12px;font-size:.9rem}
+.box{position:relative;width:100%;background:#000;border-radius:14px;overflow:hidden;aspect-ratio:4/3}
+video,canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.row{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap}
+input{flex:1;min-width:140px;padding:12px;border-radius:10px;border:1px solid var(--bd);background:var(--card);color:var(--fg);font-size:16px}
+button{padding:12px 16px;border-radius:10px;border:0;background:var(--acc);color:#fff;font-size:16px;font-weight:600}
+button:disabled{opacity:.5}
+#etat{margin-top:12px;font-size:.9rem;color:var(--muted)}
+#liste{margin-top:8px;font-size:.9rem}
+</style>
+</head>
+<body>
+<h1>Reconnaissance faciale</h1>
+<p>Tout se passe dans ton navigateur : aucune image n’est envoyée.</p>
+
+<div class="box"><video id="v" autoplay playsinline muted></video><canvas id="c"></canvas></div>
+
+<div class="row"><button id="start">Démarrer la caméra</button></div>
+<div class="row">
+  <input id="nom" placeholder="Nom de la personne" autocomplete="off">
+  <button id="add" disabled>Ajouter ce visage</button>
+</div>
+<div id="etat">Appuie sur « Démarrer la caméra ».</div>
+<div id="liste"></div>
+
+<script src="https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.12/dist/face-api.js"></script>
+<script>
+const MODELES = "https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.12/model/";
+const v = document.getElementById("v"), c = document.getElementById("c");
+const etat = document.getElementById("etat"), liste = document.getElementById("liste");
+const addBtn = document.getElementById("add"), startBtn = document.getElementById("start");
+const connus = {};
+let matcher = null, pret = false;
+const OPTS = () => new faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.5 });
+
+function majMatcher() {
+  const labels = Object.entries(connus).map(([n, d]) => new faceapi.LabeledFaceDescriptors(n, d));
+  matcher = labels.length ? new faceapi.FaceMatcher(labels, 0.5) : null;
+  liste.textContent = labels.length ? "Visages connus : " + Object.keys(connus).join(", ") : "";
+}
+
+async function demarrer() {
+  startBtn.disabled = true;
+  try {
+    if (typeof faceapi === "undefined") throw new Error("bibliotheque");
+    etat.textContent = "Chargement des modèles…";
+    await Promise.all([
+      faceapi.nets.tinyFaceDetector.loadFromUri(MODELES),
+      faceapi.nets.faceLandmark68Net.loadFromUri(MODELES),
+      faceapi.nets.faceRecognitionNet.loadFromUri(MODELES)
+    ]);
+  } catch (e) {
+    etat.textContent = "Impossible de charger les modèles. Vérifie ta connexion et réessaie.";
+    startBtn.disabled = false; return;
+  }
+  try {
+    v.srcObject = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" }, audio: false });
+    await v.play();
+  } catch (e) {
+    etat.textContent = "Caméra refusée ou bloquée. Autorise-la dans Réglages > Safari > Caméra.";
+    startBtn.disabled = false; return;
+  }
+  pret = true; addBtn.disabled = false;
+  etat.textContent = "Caméra active. Écris un nom puis appuie sur « Ajouter ce visage ».";
+  boucle();
+}
+
+async function boucle() {
+  if (v.videoWidth) {
+    const dims = { width: v.clientWidth, height: v.clientHeight };
+    c.width = dims.width; c.height = dims.height;
+    const ctx = c.getContext("2d");
+    ctx.clearRect(0, 0, c.width, c.height);
+    const res = await faceapi.detectAllFaces(v, OPTS()).withFaceLandmarks().withFaceDescriptors();
+    const vw = v.videoWidth, vh = v.videoHeight;
+    const s = Math.max(dims.width / vw, dims.height / vh);
+    const ox = (dims.width - vw * s) / 2, oy = (dims.height - vh * s) / 2;
+    for (const r of res) {
+      const b = r.detection.box;
+      const x = b.x * s + ox, y = b.y * s + oy, w = b.width * s, h = b.height * s;
+      const nom = matcher ? matcher.findBestMatch(r.descriptor).label : "Inconnu";
+      const ok = nom !== "unknown" && nom !== "Inconnu";
+      ctx.strokeStyle = ok ? "#37d67a" : "#ff6b6b"; ctx.lineWidth = 3;
+      ctx.strokeRect(x, y, w, h);
+      ctx.fillStyle = ctx.strokeStyle; ctx.font = "bold 18px sans-serif";
+      ctx.fillText(ok ? nom : "Inconnu", x, Math.max(18, y - 8));
+    }
+  }
+  requestAnimationFrame(boucle);
+}
+
+addBtn.onclick = async () => {
+  const nom = document.getElementById("nom").value.trim();
+  if (!nom) { etat.textContent = "Écris d’abord un nom."; return; }
+  const r = await faceapi.detectSingleFace(v, OPTS()).withFaceLandmarks().withFaceDescriptor();
+  if (!r) { etat.textContent = "Aucun visage détecté. Place-toi bien face à la caméra."; return; }
+  (connus[nom] = connus[nom] || []).push(r.descriptor);
+  majMatcher();
+  etat.textContent = "Visage de « " + nom + " » ajouté (" + connus[nom].length + " photo(s)). Ajoute-en 2-3 pour mieux le reconnaître.";
+};
+startBtn.onclick = demarrer;
+</script>
+</body>
+</html>
 
